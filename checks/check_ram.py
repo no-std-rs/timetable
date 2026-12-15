@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import tempfile
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--target", default="riscv32imac-unknown-none-elf")
@@ -13,17 +14,19 @@ root = Path(__file__).resolve().parents[1]
 env = os.environ.copy()
 target_dir = Path(env.get("CARGO_TARGET_DIR", str(root / "target"))).resolve()
 env["CARGO_TARGET_DIR"] = str(target_dir)
-subprocess.run([
-    "cargo", "rustc", "--manifest-path", str(root / "checks/ram/Cargo.toml"),
-    "--locked", "--offline", "--release", "--target", args.target, "--", "--emit=llvm-ir",
-], check=True, env=env)
-ir_file = max((target_dir / args.target / "release/deps").glob("gtfs_ram_probe-*.ll"), key=lambda p: p.stat().st_mtime)
-ir = ir_file.read_text()
+with tempfile.TemporaryDirectory(prefix="gtfs-ram-probe-") as tmpdir:
+    ir_file = Path(tmpdir) / "gtfs_ram_probe.ll"
+    subprocess.run([
+        "cargo", "rustc", "--manifest-path", str(root / "checks/ram/Cargo.toml"),
+        "--locked", "--offline", "--release", "--target", args.target,
+        "--", f"--emit=llvm-ir={ir_file}",
+    ], check=True, env=env)
+    ir = ir_file.read_text()
 
 def constant(name):
     match = re.search(r"^define[^\n]*" + name + r"[^\n]*\n(.*?)^}", ir, re.M | re.S)
     if not match:
-        raise RuntimeError(f"missing {name} in {ir_file}")
+        raise RuntimeError(f"missing {name} in emitted LLVM IR")
     result = re.search(r"ret i(?:32|64) (\d+)", match[1])
     if not result:
         raise RuntimeError(f"compiler did not fold {name} to a constant")
